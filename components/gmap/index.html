@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Member map</title>
+<style>
+  :root {
+    --ink: #1f2933; --muted: #5f6b76; --line: #e3e7eb; --bg: #ffffff;
+    --accent: #2f6f5e; --accent-soft: #e6f2ee; --partner: #b7791f; --partner-soft: #fdf3e1;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .layout { display: flex; gap: 12px; height: var(--h, 600px); }
+  #map { flex: 3 1 0; min-width: 0; border-radius: 10px; border: 1px solid var(--line); }
+  #side { flex: 2 1 0; min-width: 0; overflow-y: auto; padding-right: 4px; }
+  @media (max-width: 760px) {
+    .layout { flex-direction: column; height: auto; }
+    #map { flex: none; height: 300px; }
+    #side { flex: none; overflow: visible; }
+    /* full-screen mode on phones: map on top, list scrolls inside the rest */
+    .layout.fill { height: var(--h); }
+    .layout.fill #map { height: 40%; }
+    .layout.fill #side { flex: 1 1 0; overflow-y: auto; }
+  }
+  .empty { color: var(--muted); padding: 24px 8px; text-align: center; }
+  .count { color: var(--muted); font-size: 14px; margin: 2px 2px 8px; }
+
+  .item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+    margin-bottom: 10px; cursor: pointer; transition: box-shadow .15s, border-color .15s; }
+  .item:hover { border-color: #c9d1d8; }
+  .item.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .item.partner { background: linear-gradient(0deg, #fff, #fff), var(--partner-soft); }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+  .num { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px;
+    border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; font-size: 14px; }
+  .badge { font-size: 13px; padding: 2px 8px; border-radius: 999px; background: #f1f3f5; color: var(--muted); }
+  .badge.partner { background: var(--partner-soft); color: var(--partner); font-weight: 600; }
+  .card-slot { min-height: 70px; }
+  body.explore .card-slot { cursor: pointer; border-radius: 8px; }
+  body.explore .card-slot:hover { background: #f4f7f6; }
+  .manual-card { padding: 4px 2px; line-height: 1.5; }
+  .manual-card .m-name { font-weight: 600; font-size: 17px; margin-bottom: 2px; }
+  .manual-card .m-line { font-size: 15px; color: var(--muted); min-height: 1.5em; }
+  .manual-card a { color: var(--accent); }
+  .eng-line { color: var(--muted); font-size: 14px; margin-top: 2px; }
+  .actions:empty { display: none; }
+  .hint { flex-basis: 100%; color: #8a949c; font-size: 13px; margin-top: -2px; }
+  gmp-place-details-compact, gmp-place-details { width: 100%; }
+  .meta { font-size: 15px; margin-top: 6px; }
+  .meta b { color: var(--accent); }
+  .deal { margin: 6px 0 4px; padding: 6px 10px; border-radius: 8px; background: var(--partner-soft);
+    color: #7a4f12; font-size: 15px; }
+  .deal a { color: #7a4f12; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  button, .btn { font: inherit; font-size: 15px; border-radius: 8px; padding: 8px 14px; cursor: pointer;
+    border: 1px solid var(--line); background: #fff; color: var(--ink); text-decoration: none;
+    display: inline-flex; align-items: center; gap: 6px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.done { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  button.link { border: none; background: none; color: var(--muted); padding: 8px 4px; text-decoration: underline; }
+  .eng { margin-top: 10px; padding: 10px; border-radius: 8px; background: #f7f9fa; }
+  .eng p { margin: 0 0 8px; font-weight: 600; }
+  .eng .choices { display: flex; gap: 8px; flex-wrap: wrap; }
+  .eng .choices button { min-width: 72px; justify-content: center; }
+  .full { margin-top: 10px; }
+  .error { padding: 16px; border-radius: 10px; background: #fdecea; color: #8a1c13; }
+</style>
+</head>
+<body>
+<div id="app"><div class="empty">Loading map…</div></div>
+
+<script>
+// ------------------------------------------------------------------ Streamlit protocol
+// Minimal bidirectional custom component, no build step needed.
+const ST = {
+  send(type, data) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, data), "*"); },
+  ready() { this.send("streamlit:componentReady", { apiVersion: 1 }); },
+  value(v) { this.send("streamlit:setComponentValue", { value: v, dataType: "json" }); },
+  height(h) { this.send("streamlit:setFrameHeight", { height: Math.ceil(h) }); },
+};
+
+const CAT_COLORS = {
+  "Healthcare": "#c0392b", "Wellness": "#c2185b", "Pets": "#8e5a2b", "Children": "#2e86c1",
+  "Immigration": "#6c3483", "Taxes": "#566573", "Food & Drink": "#d35400",
+  "Household Services": "#1e8449", "Real Estate": "#00838f",
+};
+const PARTNER_COLOR = "#b7791f";
+
+let state = {
+  args: null, lastDataKey: null, map: null, markers: {}, items: {}, selected: null,
+  googleReady: null, observer: null,
+};
+
+function emit(action, placeId, extra) {
+  ST.value(Object.assign({ action, place_id: placeId, nonce: Date.now() + "-" + Math.random() }, extra || {}));
+}
+
+function gmapsUrl(it) {
+  return "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(it.lat + "," + it.lng) +
+         "&query_place_id=" + encodeURIComponent(it.place_id);
+}
+
+function showError(msg) {
+  document.getElementById("app").innerHTML = '<div class="error">' + msg + "</div>";
+  ST.height(document.documentElement.scrollHeight);
+}
+
+// Called by Google if the key is wrong / not allowed for this site.
+window.gm_authFailure = () => showError(
+  "Google Maps rejected the API key. Check that the browser key allows this site's address " +
+  "(e.g. http://localhost:8501/*) and has the Maps JavaScript API and Places UI Kit enabled.");
+
+function loadGoogle(key) {
+  if (state.googleReady) return state.googleReady;
+  state.googleReady = new Promise((resolve, reject) => {
+    window.__gmInit = resolve;
+    const s = document.createElement("script");
+    s.src = "https://maps.googleapis.com/maps/api/js?key=" + encodeURIComponent(key) +
+            "&v=weekly&loading=async&language=en&region=IT&libraries=places,marker&callback=__gmInit";
+    s.async = true;
+    s.onerror = () => reject(new Error("Could not load Google Maps."));
+    document.head.appendChild(s);
+  }).then(async () => {
+    await google.maps.importLibrary("maps");
+    await google.maps.importLibrary("marker");
+    await google.maps.importLibrary("places");   // registers the Places UI Kit elements
+  });
+  return state.googleReady;
+}
+
+// ------------------------------------------------------------------ building the UI
+
+// Height that makes the frame end at the bottom of the screen.
+function fillHeight(a) {
+  try {
+    const top = window.frameElement.getBoundingClientRect().top;
+    return Math.max(380, Math.floor(window.parent.innerHeight - top - 12));
+  } catch (e) {
+    return a.height;
+  }
+}
+
+function applyHeight(a) {
+  const h = a.fill_height ? fillHeight(a) : a.height;
+  const layout = document.querySelector(".layout");
+  if (layout) layout.style.setProperty("--h", h + "px");
+  ST.height(h);
+}
+
+function buildShell(a) {
+  const app = document.getElementById("app");
+  app.innerHTML = '<div class="layout' + (a.fill_height ? " fill" : "") + '" style="--h:' + a.height + 'px">' +
+                  '<div id="map"></div><div id="side"></div></div>';
+  const area = a.area;
+  state.map = new google.maps.Map(document.getElementById("map"), {
+    mapId: a.map_id || "DEMO_MAP_ID",
+    center: { lat: (area.north + area.south) / 2, lng: (area.east + area.west) / 2 },
+    zoom: 12,
+    restriction: { latLngBounds: { north: area.north + 0.15, south: area.south - 0.15,
+                                   east: area.east + 0.2, west: area.west - 0.2 } },
+    mapTypeControl: false, streetViewControl: false, fullscreenControl: true,
+    clickableIcons: false,   // only OUR pins are clickable
+  });
+  state.map.fitBounds({ north: area.north, south: area.south, east: area.east, west: area.west }, 0);
+
+  // Load Google's business card only when it scrolls into view (saves card queries).
+  state.observer = new IntersectionObserver(entries => {
+    for (const e of entries) {
+      if (e.isIntersecting) { fillCompactCard(e.target); state.observer.unobserve(e.target); }
+    }
+  }, { root: (a.fill_height || !window.matchMedia("(max-width: 760px)").matches)
+             ? document.getElementById("side") : null,
+       rootMargin: "200px" });
+
+  if (a.fill_height) {
+    applyHeight(a);
+    try { window.parent.addEventListener("resize", () => applyHeight(state.args)); } catch (e) {}
+  } else {
+    new ResizeObserver(() => ST.height(document.documentElement.scrollHeight)).observe(document.body);
+  }
+}
+
+function fillCompactCard(slot) {
+  if (slot.dataset.filled) return;
+  slot.dataset.filled = "1";
+  slot.innerHTML =
+    '<gmp-place-details-compact orientation="horizontal" truncation-preferred>' +
+      '<gmp-place-details-place-request place="' + slot.dataset.placeId + '"></gmp-place-details-place-request>' +
+      '<gmp-place-content-config>' +
+        '<gmp-place-media></gmp-place-media>' +
+        '<gmp-place-rating></gmp-place-rating>' +
+        '<gmp-place-type></gmp-place-type>' +
+        '<gmp-place-open-now-status></gmp-place-open-now-status>' +
+        '<gmp-place-attribution light-scheme-color="gray"></gmp-place-attribution>' +
+      '</gmp-place-content-config>' +
+    '</gmp-place-details-compact>';
+}
+
+// Our own card for partners without a Google profile: name, then website / email / phone
+// on three lines (a line stays blank when there is nothing to show).
+function manualCardHtml(it) {
+  const web = it.website ? '<a href="' + escapeAttr(it.website) + '" target="_blank" rel="noopener">' +
+              escapeHtml(it.website.replace(/^https?:\/\//i, "").replace(/\/$/, "")) + "</a>" : "&nbsp;";
+  const mail = it.email ? '<a href="mailto:' + escapeHtml(it.email) + '">' + escapeHtml(it.email) + "</a>" : "&nbsp;";
+  const tel = it.phone ? '<a href="tel:' + escapeHtml(it.phone.replace(/[^\d+]/g, "")) + '">' +
+              escapeHtml(it.phone) + "</a>" : "&nbsp;";
+  return '<div class="manual-card"><div class="m-name">' + escapeHtml(it.name || "") + "</div>" +
+         '<div class="m-line">' + web + '</div><div class="m-line">' + mail + "</div>" +
+         '<div class="m-line">' + tel + "</div></div>";
+}
+
+function englishText(it) {
+  const total = (it.eng_yes || 0) + (it.eng_some || 0) + (it.eng_no || 0);
+  if (!total) return "";
+  const pct = n => Math.round(100 * (n || 0) / total) + "%";
+  return "English: None " + pct(it.eng_no) + " &nbsp;·&nbsp; Some " + pct(it.eng_some) +
+         " &nbsp;·&nbsp; Yes " + pct(it.eng_yes);
+}
+
+function metaHtml(it) {
+  if (state.args.mode !== "explore") return "";
+  const n = it.rec_count;
+  const rec = n === 0 ? "No member recommendations yet"
+            : "<b>👍 " + n + "</b> member" + (n === 1 ? " recommends" : "s recommend") + " this";
+  const eng = englishText(it);
+  return "<div>" + rec + "</div>" + (eng ? '<div class="eng-line">' + eng + "</div>" : "");
+}
+
+function dealHtml(it) {
+  if (it.manual) return it.partner_deal ? '<div class="deal">🎁 <b>For IWCT Members:</b> ' + escapeHtml(it.partner_deal) + "</div>" : "";
+  if (!it.is_partner || (!it.partner_deal && !it.partner_website)) return "";
+  let h = '<div class="deal">';
+  if (it.partner_deal) h += "🎁 <b>For IWCT Members:</b> " + escapeHtml(it.partner_deal);
+  if (it.partner_website) h += (it.partner_deal ? " &nbsp;·&nbsp; " : "") +
+    '<a href="' + escapeAttr(it.partner_website) + '" target="_blank" rel="noopener">Partner website ↗</a>';
+  return h + "</div>";
+}
+
+function actionsHtml(it) {
+  const a = state.args;
+  if (a.mode === "pick") return '<button class="primary" data-act="pick">Recommend</button>';
+  if (!a.allow_recommend) return "";
+  if (it.my_english) {
+    return '<button class="done" data-act="unrecommend">✓ You recommended</button>' +
+           '<div class="hint">Click again to remove recommendation.</div>';
+  }
+  return '<button class="primary" data-act="eng-open">Recommend</button>';
+}
+
+function englishPickerHtml(it) {
+  const cur = it.my_english;
+  const b = (v, label) => '<button data-act="eng" data-val="' + v + '" class="' + (cur === v ? "done" : "") + '">' + label + "</button>";
+  return '<p>English spoken?</p><div class="choices">' +
+         b("yes", "Yes") + b("some", "Some") + b("no", "No") +
+         (cur ? "" : '<button class="link" data-act="eng-close">Cancel</button>') + "</div>";
+}
+
+function tagsHtml(it) {
+  let h = "";
+  if (it.num) h += '<span class="num">' + it.num + "</span>";
+  if (it.is_partner) h += '<span class="badge partner">★ Partner</span>';
+  for (const c of it.categories || []) h += '<span class="badge">' + escapeHtml(c) + "</span>";
+  return h;
+}
+
+function renderItem(it, el) {
+  const fresh = !el;
+  if (fresh) {
+    el = document.createElement("div");
+    el.className = "item";
+    el.dataset.placeId = it.place_id;
+    el.innerHTML = '<div class="tags"></div><div class="card-slot"></div><div class="deal-slot"></div>' +
+                   '<div class="meta"></div><div class="actions"></div>' +
+                   '<div class="eng" hidden></div><div class="full" hidden></div>';
+    const slot = el.querySelector(".card-slot");
+    slot.dataset.placeId = it.place_id;
+    if (it.manual) { slot.dataset.filled = "1"; slot.innerHTML = manualCardHtml(it); }
+    if (state.args.mode === "explore") slot.title = it.manual ? (it.website ? "Open website" : "") : "Open in Google Maps";
+    if (!it.manual) state.observer.observe(slot);
+    el.addEventListener("click", ev => onItemClick(ev, el));
+  }
+  // Update only OUR parts; the Google card is left alone (no extra queries).
+  el.classList.toggle("partner", !!it.is_partner);
+  el.querySelector(".tags").innerHTML = tagsHtml(it);
+  el.querySelector(".meta").innerHTML = metaHtml(it);
+  el.querySelector(".deal-slot").innerHTML = dealHtml(it);
+  el.querySelector(".actions").innerHTML = actionsHtml(it);
+  const eng = el.querySelector(".eng");
+  eng.innerHTML = "";          // the English answer is fixed once recommended
+  eng.hidden = true;
+  return el;
+}
+
+function onItemClick(ev, el) {
+  const id = el.dataset.placeId;
+  const it = state.items[id];
+  const btn = ev.target.closest("[data-act]");
+  if (ev.target.closest("a")) return;          // let links open normally
+  if (!btn && state.args.mode === "explore" && ev.target.closest(".card-slot")) {
+    select(id, false);
+    if (it.manual) { if (it.website) window.open(it.website, "_blank", "noopener"); }
+    else window.open(gmapsUrl(it), "_blank", "noopener");
+    return;
+  }
+  if (!btn) { select(id, true); return; }
+  ev.stopPropagation();
+  const act = btn.dataset.act;
+  const eng = el.querySelector(".eng");
+  if (act === "pick") { select(id, false); emit("pick", id); }
+  else if (act === "eng-open") { eng.innerHTML = englishPickerHtml(it); eng.hidden = false; }
+  else if (act === "eng-close") { eng.hidden = true; }
+  else if (act === "eng") { eng.hidden = true; emit("recommend", id, { english: btn.dataset.val }); }
+  else if (act === "unrecommend") { emit("unrecommend", id); }
+  else if (act === "more") {
+    const full = el.querySelector(".full");
+    if (!full.dataset.filled) {
+      full.dataset.filled = "1";
+      full.innerHTML = '<gmp-place-details>' +
+        '<gmp-place-details-place-request place="' + id + '"></gmp-place-details-place-request>' +
+        '<gmp-place-all-content></gmp-place-all-content></gmp-place-details>';
+    }
+    full.hidden = !full.hidden;
+    btn.textContent = full.hidden ? "More details" : "Fewer details";
+  }
+}
+
+function pinFor(it, highlighted) {
+  const color = it.is_partner ? PARTNER_COLOR : (CAT_COLORS[(it.categories || [])[0]] || "#2f6f5e");
+  const pin = new google.maps.marker.PinElement({
+    background: color, borderColor: highlighted ? "#111" : "#ffffff",
+    glyphColor: "#ffffff", scale: highlighted ? 1.35 : 1.0,
+    glyph: it.num ? String(it.num) : (it.is_partner ? "★" : ""),
+  });
+  return pin.element;
+}
+
+function select(id, panTo) {
+  const prev = state.selected;
+  state.selected = id;
+  for (const el of document.querySelectorAll(".item")) el.classList.toggle("selected", el.dataset.placeId === id);
+  if (prev && state.markers[prev] && state.items[prev]) state.markers[prev].content = pinFor(state.items[prev], false);
+  const m = state.markers[id];
+  if (m) {
+    m.content = pinFor(state.items[id], true);
+    m.zIndex = 1000;
+    if (panTo) { state.map.panTo(m.position); if (state.map.getZoom() < 14) state.map.setZoom(14); }
+  }
+}
+
+function render(a) {
+  const side = document.getElementById("side");
+  const list = a.items || [];
+
+  // markers: rebuild (cheap, no billing per marker)
+  for (const m of Object.values(state.markers)) m.map = null;
+  state.markers = {};
+  const newItems = {};
+  for (const it of list) {
+    newItems[it.place_id] = it;
+    if (it.lat == null || it.lng == null) continue;
+    const m = new google.maps.marker.AdvancedMarkerElement({
+      map: state.map, position: { lat: it.lat, lng: it.lng },
+      content: pinFor(it, it.place_id === state.selected), gmpClickable: true,
+    });
+    m.addListener("click", () => {
+      select(it.place_id, false);
+      const el = side.querySelector('.item[data-place-id="' + cssEscape(it.place_id) + '"]');
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    state.markers[it.place_id] = m;
+  }
+  state.items = newItems;
+
+  // list: keep existing DOM nodes (and their loaded Google cards), add/remove/reorder
+  const existing = {};
+  for (const el of side.querySelectorAll(".item")) existing[el.dataset.placeId] = el;
+  side.querySelector(".empty")?.remove();
+  side.querySelector(".count")?.remove();
+
+  if (!list.length) {
+    for (const el of Object.values(existing)) el.remove();
+    side.insertAdjacentHTML("afterbegin", '<div class="empty">' + escapeHtml(a.empty_text || "Nothing here yet.") + "</div>");
+    return;
+  }
+  if (a.count_text) side.insertAdjacentHTML("afterbegin", '<div class="count">' + escapeHtml(a.count_text) + "</div>");
+  for (const id of Object.keys(existing)) if (!newItems[id]) existing[id].remove();
+  for (const it of list) side.appendChild(renderItem(it, existing[it.place_id]));   // appendChild moves = reorder
+
+  if (state.selected && !newItems[state.selected]) state.selected = null;
+  if (a.selected_place_id && newItems[a.selected_place_id]) select(a.selected_place_id, a.mode !== "pick");
+  else if (state.selected) select(state.selected, false);
+
+  // In pick mode zoom to the results.
+  if (a.mode === "pick" && list.some(i => i.lat != null)) {
+    const b = new google.maps.LatLngBounds();
+    list.forEach(i => i.lat != null && b.extend({ lat: i.lat, lng: i.lng }));
+    state.map.fitBounds(b, 60);
+    if (list.length === 1) google.maps.event.addListenerOnce(state.map, "idle", () => state.map.setZoom(15));
+  }
+}
+
+// Just Google's full business card, no map (used for previews).
+function renderCard(a) {
+  const id = (a.items && a.items[0] && a.items[0].place_id) || "";
+  document.getElementById("app").innerHTML =
+    '<gmp-place-details>' +
+      '<gmp-place-details-place-request place="' + escapeHtml(id) + '"></gmp-place-details-place-request>' +
+      '<gmp-place-all-content></gmp-place-all-content>' +
+    '</gmp-place-details>';
+  const fit = () => ST.height(Math.max(document.documentElement.scrollHeight, 120));
+  new ResizeObserver(fit).observe(document.body);
+  fit();
+}
+
+// Several compact Google cards in a list, labelled by table row (no map).
+function renderCards(a) {
+  const html = (a.items || []).map(it => it.manual
+    ? '<div class="item" style="cursor:default"><div class="tags"><span class="badge">Row ' + it.num +
+      '</span><span class="badge">No Google profile</span></div>' + manualCardHtml(it) + "</div>"
+    : '<div class="item" style="cursor:default"><div class="tags"><span class="badge">Row ' + it.num + '</span></div>' +
+    '<gmp-place-details-compact orientation="horizontal" truncation-preferred>' +
+      '<gmp-place-details-place-request place="' + escapeHtml(it.place_id) + '"></gmp-place-details-place-request>' +
+      '<gmp-place-content-config><gmp-place-rating></gmp-place-rating><gmp-place-type></gmp-place-type>' +
+      '<gmp-place-attribution light-scheme-color="gray"></gmp-place-attribution></gmp-place-content-config>' +
+    '</gmp-place-details-compact></div>').join("");
+  document.getElementById("app").innerHTML = html;
+  const fit = () => ST.height(Math.max(document.documentElement.scrollHeight, 60));
+  new ResizeObserver(fit).observe(document.body);
+  fit();
+}
+
+// ------------------------------------------------------------------ utils
+function escapeHtml(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function escapeAttr(s) { const v = String(s ?? ""); return /^https?:\/\//i.test(v) ? escapeHtml(v) : "#"; }
+function cssEscape(s) { return window.CSS && CSS.escape ? CSS.escape(s) : s; }
+
+// ------------------------------------------------------------------ entry
+window.addEventListener("message", async ev => {
+  if (!ev.data || ev.data.type !== "streamlit:render") return;
+  const a = ev.data.args;
+  const dataKey = JSON.stringify(a);
+  if (dataKey === state.lastDataKey) return;        // nothing changed
+  state.lastDataKey = dataKey;
+  state.args = a;
+  document.body.classList.toggle("explore", a.mode === "explore");
+  if (!a.api_key) { showError("No Google Maps browser key configured. See README → Setup."); return; }
+  try {
+    await loadGoogle(a.api_key);
+    if (a.mode === "card") { renderCard(a); return; }
+    if (a.mode === "cards") { renderCards(a); return; }
+    if (!state.map) buildShell(a);
+    render(a);
+    if (a.fill_height) applyHeight(a); else ST.height(document.documentElement.scrollHeight);
+  } catch (err) {
+    showError(escapeHtml(err.message || String(err)));
+  }
+});
+
+ST.ready();
+ST.height(120);
+</script>
+</body>
+</html>
